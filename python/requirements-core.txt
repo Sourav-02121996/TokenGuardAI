@@ -1,0 +1,5 @@
+# Minimal dependencies to run the connector layer in MOCK mode (no provider
+# SDKs). Use this for a fast, lightweight setup:
+#   pip install -r requirements-core.txt
+python-dotenv>=1.0.0
+pytest>=8.0.0

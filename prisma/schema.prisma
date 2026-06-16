@@ -1,0 +1,203 @@
+// TokenGuard AI — Prisma schema
+// SQLite for the MVP. Swap `provider` to "postgresql"/"mysql" and update
+// DATABASE_URL for production — the models are portable.
+//
+// NOTE: SQLite has no native enum type, so enum-like fields are stored as
+// strings. Allowed values are documented inline and validated in app code
+// (see src/lib/constants.ts).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  settings        UserSettings?
+  providerAccounts ProviderAccount[]
+  agents          Agent[]
+  usageEvents     UsageEvent[]
+  usageLimits     UsageLimit[]
+  alerts          Alert[]
+  auditLogs       AuditLog[]
+}
+
+// Per-user application settings (Settings page).
+model UserSettings {
+  id              String  @id @default(cuid())
+  userId          String  @unique
+  defaultCurrency String  @default("USD")
+  defaultPeriod   String  @default("MONTHLY") // DAILY | WEEKLY | MONTHLY
+  notifyEmail     Boolean @default(true)
+  notifyInApp     Boolean @default(true)
+  notifyCritical  Boolean @default(true)
+  dataRetentionDays Int   @default(365)
+  failPolicy      String  @default("FAIL_CLOSED") // FAIL_OPEN | FAIL_CLOSED
+  gatewayStatus   String  @default("OPERATIONAL")  // OPERATIONAL | DEGRADED | DOWN
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model ProviderAccount {
+  id            String   @id @default(cuid())
+  userId        String
+  providerName  String
+  providerType  String   // OPENAI | ANTHROPIC | PERPLEXITY | OTHER
+  accountLabel  String
+  // Encrypted API key blob (AES-256-GCM). Never returned to the client.
+  encryptedApiKey String?
+  // Last 4 chars of the key, safe to display.
+  apiKeyLast4   String?
+  status        String   @default("ACTIVE") // ACTIVE | DISABLED | ERROR
+  mode          String   @default("MONITOR") // MONITOR | CONTROL
+  monthlyBudget Float    @default(0)
+  notes         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  agents      Agent[]
+  usageEvents UsageEvent[]
+  alerts      Alert[]
+  health      ProviderHealth?
+
+  @@index([userId])
+}
+
+model Agent {
+  id                String   @id @default(cuid())
+  userId            String
+  providerAccountId String
+  name              String
+  type              String   // CLAUDE_CODE | CODEX | CHATGPT_API | PERPLEXITY_AGENT | CURSOR_AGENT | CUSTOM
+  defaultModel      String
+  status            String   @default("ACTIVE") // ACTIVE | PAUSED | BLOCKED
+  description       String?
+  dailyTokenLimit   Int      @default(0)
+  monthlyTokenLimit Int      @default(0)
+  dailyCostLimit    Float    @default(0)
+  monthlyCostLimit  Float    @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  providerAccount ProviderAccount @relation(fields: [providerAccountId], references: [id], onDelete: Cascade)
+  usageEvents     UsageEvent[]
+  alerts          Alert[]
+
+  @@index([userId])
+  @@index([providerAccountId])
+}
+
+// Append-only usage records. Never deleted by default (durability requirement).
+model UsageEvent {
+  id                String   @id @default(cuid())
+  userId            String
+  providerAccountId String
+  agentId           String?
+  model             String
+  inputTokens       Int      @default(0)
+  outputTokens      Int      @default(0)
+  cachedTokens      Int      @default(0)
+  reasoningTokens   Int      @default(0)
+  totalTokens       Int      @default(0)
+  estimatedCostUsd  Float    @default(0)
+  latencyMs         Int      @default(0)
+  policyCheckMs     Int      @default(0) // simulated policy-check latency
+  requestStatus     String   @default("ALLOWED") // ALLOWED | BLOCKED | FAILED
+  blockReason       String?
+  createdAt         DateTime @default(now())
+
+  user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  providerAccount ProviderAccount @relation(fields: [providerAccountId], references: [id], onDelete: Cascade)
+  agent           Agent?          @relation(fields: [agentId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([providerAccountId])
+  @@index([agentId])
+}
+
+model UsageLimit {
+  id                String   @id @default(cuid())
+  userId            String
+  scopeType         String   // PROVIDER | AGENT | MODEL | USER | PROJECT
+  scopeId           String?  // provider/agent id, model name, or project label
+  scopeLabel        String?  // human-readable scope label
+  name              String
+  limitType         String   // TOKEN | COST | REQUEST
+  limitValue        Float
+  period            String   // DAILY | WEEKLY | MONTHLY
+  actionOnExceed    String   // WARN | PAUSE_AGENT | BLOCK | MANUAL_APPROVAL
+  warningThreshold1 Int      @default(50)
+  warningThreshold2 Int      @default(80)
+  warningThreshold3 Int      @default(90)
+  enabled           Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  alerts Alert[]
+
+  @@index([userId])
+}
+
+model Alert {
+  id                String   @id @default(cuid())
+  userId            String
+  providerAccountId String?
+  agentId           String?
+  usageLimitId      String?
+  title             String
+  message           String
+  severity          String   // INFO | WARNING | CRITICAL
+  thresholdPercent  Int      @default(0)
+  currentUsage      Float    @default(0)
+  limitValue        Float    @default(0)
+  status            String   @default("NEW") // NEW | ACKNOWLEDGED | RESOLVED
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  providerAccount ProviderAccount? @relation(fields: [providerAccountId], references: [id], onDelete: SetNull)
+  agent           Agent?           @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  usageLimit      UsageLimit?      @relation(fields: [usageLimitId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+}
+
+model ProviderHealth {
+  id                String   @id @default(cuid())
+  providerAccountId String   @unique
+  status            String   @default("OPERATIONAL") // OPERATIONAL | DEGRADED | DOWN
+  lastCheckedAt     DateTime @default(now())
+  message           String?
+
+  providerAccount ProviderAccount @relation(fields: [providerAccountId], references: [id], onDelete: Cascade)
+}
+
+// Audit trail for sensitive changes (limits, providers, agents).
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String
+  action     String   // CREATE | UPDATE | DELETE | ENFORCE
+  entityType String   // PROVIDER | AGENT | LIMIT | ALERT | SETTINGS
+  entityId   String?
+  oldValue   String?  // JSON snapshot
+  newValue   String?  // JSON snapshot
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}

@@ -1,0 +1,16 @@
+node_modules
+.next
+out
+.env.local
+*.log
+prisma/dev.db
+prisma/dev.db-journal
+.DS_Store
+next-env.d.ts
+
+# Python connector layer
+python/.venv/
+python/.env
+**/__pycache__/
+*.pyc
+.pytest_cache/
